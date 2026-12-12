@@ -958,6 +958,15 @@
     header.top{background:#fff !important; box-shadow:none; color:#000;}
     header.top h1{color:#000;}
   }
+  .version-chip{
+    margin-top:6px; padding:3px 10px; font-size:12px; font-family:'IBM Plex Mono', monospace;
+    border:1px solid var(--paper-line); border-radius:999px; background:#fff; color:var(--leather-dark);
+    cursor:pointer;
+  }
+  .version-chip:hover{border-color:var(--gold);}
+  .version-chip.ok{color:#1b7a3d; border-color:#1b7a3d;}
+  .version-chip.update{background:#E8590C; color:#fff; border-color:#E8590C; font-weight:600; animation:verPulse 1.6s ease-in-out infinite;}
+  @keyframes verPulse{0%,100%{box-shadow:0 0 0 0 rgba(232,89,12,.45);}50%{box-shadow:0 0 0 6px rgba(232,89,12,0);}}
 </style>
 </head>
 <body>
@@ -971,6 +980,7 @@
         <div class="eyebrow">Register No. 1 · Cash Account</div>
         <h1>Daily Cash Book</h1>
         <div class="tagline">Cash and bank reports by day and month. Saved automatically.</div>
+        <button type="button" id="versionBtn" class="version-chip" title="Click to check for updates">v<span id="versionNum"></span> · <span id="versionState">Checking…</span></button>
       </div>
     </div>
     <input id="bizName" class="biz-input" type="text" placeholder="Your shop / business name" />
@@ -1013,12 +1023,12 @@
 
       <div class="field-row" style="margin-top:-8px; margin-bottom:14px;">
         <div class="field" style="max-width:520px;">
-          <label for="tallyXmlFile">Import from Tally XML</label>
+          <label for="tallyXmlFile">Import from Tally XML or CSV</label>
           <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <input type="file" id="tallyXmlFile" accept=".xml,text/xml,application/xml" style="flex:1; min-width:220px; padding:9px 10px; border:1px solid var(--paper-line); border-radius:5px; background:#fff; font-family:'IBM Plex Mono', monospace; color:var(--ink);" />
+            <input type="file" id="tallyXmlFile" accept=".xml,.csv,text/xml,application/xml,text/csv" style="flex:1; min-width:220px; padding:9px 10px; border:1px solid var(--paper-line); border-radius:5px; background:#fff; font-family:'IBM Plex Mono', monospace; color:var(--ink);" />
             <button class="btn btn-ghost" id="importTallyBtn" type="button">Load cash book</button>
           </div>
-          <div class="hint" id="tallyImportStatus">Optional: choose a Tally XML export and only matching cash-book fields will be filled. Missing values stay blank.</div>
+          <div class="hint" id="tallyImportStatus">Optional: choose a Tally XML or CSV export and only matching cash-book fields will be filled. Missing values stay blank.</div>
         </div>
       </div>
 
@@ -1026,6 +1036,10 @@
         <div class="field" style="max-width:220px;">
           <label for="entryDate">Date</label>
           <input type="date" id="entryDate">
+        </div>
+        <div class="field" style="max-width:260px;">
+          <label for="currentCash">Current Cash Balance in Software (₹)</label>
+          <input type="number" id="currentCash" step="0.01" placeholder="Enter to auto-calculate sale">
         </div>
         <div class="field" style="flex:2; align-self:flex-end;">
           <div class="hint" id="entryLoadHint">&nbsp;</div>
@@ -1045,6 +1059,7 @@
         <div class="field">
           <label for="todaySale">Today Cash Sale &amp; Receipt In Cash (₹)</label>
           <input type="number" id="todaySale" min="0" step="0.01" value="0">
+          <div class="hint" id="todaySaleHint"></div>
         </div>
       </div>
 
@@ -1599,9 +1614,132 @@
     };
   }
 
+
+  // ---------- CSV import ----------
+  function parseCsvText(text){
+    text = String(text).replace(/^\uFEFF/, '');
+    const firstLine = text.split(/\r?\n/).find(l => l.trim()) || '';
+    const delim = (firstLine.split(';').length > firstLine.split(',').length) ? ';'
+                : (firstLine.split('\t').length > firstLine.split(',').length) ? '\t' : ',';
+    const rows = []; let row = [], cur = '', q = false;
+    for(let i = 0; i < text.length; i++){
+      const c = text[i];
+      if(q){
+        if(c === '"'){ if(text[i+1] === '"'){ cur += '"'; i++; } else q = false; }
+        else cur += c;
+      } else if(c === '"'){ q = true; }
+      else if(c === delim){ row.push(cur); cur = ''; }
+      else if(c === '\n' || c === '\r'){
+        if(c === '\r' && text[i+1] === '\n') i++;
+        row.push(cur); cur = '';
+        if(row.some(x => x.trim() !== '')) rows.push(row);
+        row = [];
+      } else cur += c;
+    }
+    row.push(cur);
+    if(row.some(x => x.trim() !== '')) rows.push(row);
+    return rows.map(r => r.map(x => x.trim()));
+  }
+
+  function csvDateToIso(raw){
+    const t = String(raw || '').trim();
+    const m = t.match(/^(\d{1,2})[\-\/ ]([A-Za-z]{3})[A-Za-z]*[\-\/ ](\d{2}|\d{4})$/);
+    if(m){
+      const mon = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(m[2].toLowerCase());
+      if(mon >= 0){
+        const yyyy = m[3].length === 2 ? '20' + m[3] : m[3];
+        return `${yyyy}-${String(mon+1).padStart(2,'0')}-${m[1].padStart(2,'0')}`;
+      }
+    }
+    return formatImportDate(t.replace(/\./g,'-'));
+  }
+
+  function parseTallyCashCsv(csvText){
+    const rows = parseCsvText(csvText);
+    if(!rows.length) return { found: false };
+
+    const norm = (h) => String(h || '').toLowerCase().replace(/[^a-z]/g, '');
+    const findCol = (headers, names) => headers.findIndex(h => names.includes(h));
+    // find header row (first row containing a recognisable column)
+    let headerIdx = rows.findIndex(r => r.some(c => ['date','debit','credit','amount','particulars','ledger','ledgername','vouchertype','vchtype','field','item'].includes(norm(c))));
+    if(headerIdx < 0) headerIdx = 0;
+    const headers = rows[headerIdx].map(norm);
+    const data = rows.slice(headerIdx + 1);
+
+    const iDate = findCol(headers, ['date','voucherdate','vchdate']);
+    const iType = findCol(headers, ['vouchertype','vchtype','vchtypename','type']);
+    const iName = findCol(headers, ['particulars','ledger','ledgername','account','name','category','head','field','item']);
+    const iDr   = findCol(headers, ['debit','dr','receipt','receipts','inward']);
+    const iCr   = findCol(headers, ['credit','cr','payment','payments','outward']);
+    const iAmt  = findCol(headers, ['amount','value']);
+    const iNarr = findCol(headers, ['incomeexpensedetails','narration','remarks','remark','description','details','notes']);
+
+    let openingBalance, cashFromHome, cashToHome, todaySale = 0, date;
+    const expenses = [];
+    const add = (cur, v) => (cur === undefined ? 0 : cur) + v;
+
+    data.forEach(r => {
+      const name = iName >= 0 ? (r[iName] || '') : '';
+      const vtype = iType >= 0 ? (r[iType] || '') : '';
+      const narr = iNarr >= 0 ? (r[iNarr] || '') : '';
+      if(/^(total|closing balance|grand total|by closing|to closing)/i.test(name.trim())) return;
+
+      if(!date && iDate >= 0 && r[iDate]){
+        const d = csvDateToIso(r[iDate]);
+        if(d) date = d;
+      }
+
+      let dr = iDr >= 0 ? parseTallyAmount(r[iDr]) : undefined;
+      let cr = iCr >= 0 ? parseTallyAmount(r[iCr]) : undefined;
+      if(dr === undefined && cr === undefined && iAmt >= 0){
+        const a = parseTallyAmount(r[iAmt]);
+        if(a !== undefined){
+          const raw = String(r[iAmt]);
+          const isOut = a < 0 || /\bcr\b/i.test(raw) || /payment/i.test(vtype);
+          if(isOut) cr = Math.abs(a); else dr = Math.abs(a);
+        }
+      }
+      dr = dr ? Math.abs(dr) : 0;
+      cr = cr ? Math.abs(cr) : 0;
+      if(!dr && !cr) return;
+
+      const label = `${name} ${vtype}`;
+      if(/opening\s*balance/i.test(label)){ openingBalance = dr || cr; return; }
+      if(/contra|bank|deposit/i.test(label) && !/home/i.test(name)) return;
+
+      const isHome = /^\s*home\s*$/i.test(name) || (/\bhome\b/i.test(name) && !/home\s*expense/i.test(name) && !/expense/i.test(vtype));
+      const amt = dr || cr;
+      if(/expense|payment|journal/i.test(vtype)){
+        expenses.push({ type:'expense', category: name || 'Expense', amount: amt, narration: narr || '' });
+        return;
+      }
+      if(/income|receipt|sale/i.test(vtype) && !isHome){
+        todaySale += amt;
+        return;
+      }
+      if(isHome){
+        if(dr) cashFromHome = add(cashFromHome, dr);   // cash came in from home
+        if(cr) cashToHome   = add(cashToHome, cr);     // cash went to home
+        return;
+      }
+      if(cr){
+        expenses.push({ type:'expense', category: name || 'Expense', amount: cr, narration: narr || name });
+      } else if(dr){
+        todaySale += dr;
+      }
+    });
+
+    const found = openingBalance !== undefined || cashFromHome !== undefined || cashToHome !== undefined || todaySale > 0 || expenses.length > 0;
+    return {
+      found, date, openingBalance, cashFromHome, cashToHome,
+      todaySale: todaySale > 0 ? todaySale : undefined,
+      expenses, cashOnly: true
+    };
+  }
+
   function applyParsedTallyToCashForm(parsedData){
     if(!parsedData || !parsedData.found){
-      setTallyImportStatus('No matching cash-book data was found in this XML file.', true);
+      setTallyImportStatus('No matching cash-book data was found in this file.', true);
       return false;
     }
 
@@ -1638,28 +1776,32 @@
       clearExpenseRows();
       parsedData.expenses.forEach(item => addExpenseRow(item.type || 'expense', item.category || 'Expense', item.amount || 0, item.narration || ''));
     }
+    if($('todaySale').value !== ''){
+      $('currentCash').value = (num($('openingBalance').value) + num($('cashFromHome').value) + num($('todaySale').value)).toFixed(2);
+    }
     clearDenomGrid();
     updateDenomTotal();
     recalcLive();
 
-    setTallyImportStatus('Tally XML loaded. Matching cash-book fields were filled; missing values were left blank, and opening balance stayed as the current prior closing balance when absent in XML.', false);
+    setTallyImportStatus('Tally file loaded. Matching cash-book fields were filled; missing values were left blank, and opening balance stayed as the current prior closing balance when absent in XML.', false);
     return true;
   }
 
   async function loadTallyXmlFile(){
     const file = $('tallyXmlFile').files && $('tallyXmlFile').files[0];
     if(!file){
-      setTallyImportStatus('Choose a Tally XML file first.', true);
+      setTallyImportStatus('Choose a Tally XML or CSV file first.', true);
       return;
     }
 
     try{
-      const xmlText = await file.text();
-      const parsed = parseTallyCashXml(xmlText);
+      const fileText = await file.text();
+      const isCsv = /\.csv$/i.test(file.name) || (file.type || '').includes('csv') || !/^\s*</.test(fileText);
+      const parsed = isCsv ? parseTallyCashCsv(fileText) : parseTallyCashXml(fileText);
       applyParsedTallyToCashForm(parsed);
     } catch (error) {
       console.error('Tally XML import failed:', error);
-      setTallyImportStatus('This file could not be read as XML. Please try another export.', true);
+      setTallyImportStatus('This file could not be read. Please try another export.', true);
     }
   }
 
@@ -1958,7 +2100,24 @@
     return {expenseSum, totalCash, totalExpenseSide, balanceCash, closingBalance};
   }
 
+  // Today Cash Sale = Current Cash Balance - (Opening Balance + Cash Received From Home)
+  function syncSaleFromCurrent(){
+    const cur = $('currentCash').value;
+    const sale = $('todaySale');
+    const hint = $('todaySaleHint');
+    sale.readOnly = true; sale.style.background = '#EEF2F8'; sale.style.cursor = 'not-allowed';
+    if(cur === '' || cur === null){
+      sale.value = '';
+      hint.textContent = 'Enter Current Cash Balance to calculate';
+      return;
+    }
+    const v = num(cur) - (num($('openingBalance').value) + num($('cashFromHome').value));
+    sale.value = (Math.round(v * 100) / 100).toFixed(2);
+    hint.textContent = 'Auto: Current Cash − (Opening + Cash From Home)';
+  }
+
   function recalcLive(){
+    syncSaleFromCurrent();
     const opening = num($('openingBalance').value);
     const fromHome = num($('cashFromHome').value);
     const sale = num($('todaySale').value);
@@ -1973,7 +2132,7 @@
     $('depositRunningTotal').textContent = fmt(deposit);
   }
 
-  ['openingBalance','cashFromHome','todaySale'].forEach(id=>{
+  ['openingBalance','cashFromHome','todaySale','currentCash'].forEach(id=>{
     $(id).addEventListener('input', recalcLive);
   });
 
@@ -2013,6 +2172,8 @@
         $('openingBalance').value = v.openingBalance ?? 0;
         $('cashFromHome').value = v.cashReceivedFromHome ?? 0;
         $('todaySale').value = v.todayCashSale ?? 0;
+        $('currentCash').value = ((Number(v.openingBalance) || 0) + (Number(v.cashReceivedFromHome) || 0) + (Number(v.todayCashSale) || 0)).toFixed(2);
+        syncSaleFromCurrent();
         $('cashToHome').value = v.cashSendToHome ?? 0;
         setDenomGrid(v.cashSendToHomeDenomination || []);
         (v.expenses && v.expenses.length ? v.expenses : [{}]).forEach(e=>{
@@ -2040,6 +2201,7 @@
     $('openingBalance').value = prev !== null ? prev.closingBalance.toFixed(2) : 0;
     $('cashFromHome').value = 0;
     $('todaySale').value = 0;
+    $('currentCash').value = ''; syncSaleFromCurrent();
     $('cashToHome').value = 0;
     clearDenomGrid();
     $('entryLoadHint').textContent = prev !== null
@@ -2075,6 +2237,7 @@
     $('openingBalance').value = 0;
     $('cashFromHome').value = 0;
     $('todaySale').value = 0;
+    $('currentCash').value = ''; syncSaleFromCurrent();
     clearExpenseRows();
     addExpenseRow('expense', '', '', '');
     clearDepositRows();
@@ -4175,6 +4338,71 @@ if ('serviceWorker' in navigator) {
 if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
   window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 }
+</script>
+<script>
+// ===== App version & update check =====
+// Change this number every time you publish a new version of the software.
+const APP_VERSION = '1.0.0';
+
+(function(){
+  const btn = document.getElementById('versionBtn');
+  const numEl = document.getElementById('versionNum');
+  const stateEl = document.getElementById('versionState');
+  let updateReady = false;
+  numEl.textContent = APP_VERSION;
+
+  function setState(kind){
+    btn.classList.remove('ok','update');
+    if(kind === 'update'){
+      updateReady = true; btn.classList.add('update'); stateEl.textContent = 'Update now';
+    } else if(kind === 'ok'){
+      updateReady = false; btn.classList.add('ok'); stateEl.textContent = 'Updated';
+    } else if(kind === 'offline'){
+      updateReady = false; stateEl.textContent = 'Check failed';
+    } else {
+      stateEl.textContent = 'Checking…';
+    }
+  }
+
+  async function checkForUpdate(){
+    try{
+      const url = location.pathname + '?vcheck=' + Date.now();
+      const res = await fetch(url, { cache: 'no-store' });
+      if(!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+      const m = text.match(/APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
+      if(!m) throw new Error('version not found');
+      setState(m[1] !== APP_VERSION ? 'update' : 'ok');
+    }catch(e){
+      console.warn('Update check failed', e);
+      setState('offline');
+    }
+  }
+
+  async function applyUpdate(){
+    stateEl.textContent = 'Updating…';
+    try{
+      if('serviceWorker' in navigator){
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map(r => r.unregister()));
+      }
+      if(window.caches){
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
+      }
+    }catch(e){ console.warn('Cache clear failed', e); }
+    location.replace(location.pathname + '?u=' + Date.now());
+  }
+
+  btn.addEventListener('click', () => {
+    if(updateReady){ applyUpdate(); }
+    else { setState('checking'); checkForUpdate(); }
+  });
+
+  checkForUpdate();
+  setInterval(checkForUpdate, 10 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if(!document.hidden) checkForUpdate(); });
+})();
 </script>
 </body>
 </html>
