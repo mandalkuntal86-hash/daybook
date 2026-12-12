@@ -2518,7 +2518,35 @@
     return lines.join('\n');
   }
 
-  function buildJpegBlob(entry, dateIso, bizName){
+  // Home Cash Balance as of a date (same logic as the Day Report card)
+  async function getHomeCashAsOf(dateIso){
+    let homeOpeningBalance = 0, homeOpeningDate = '';
+    const homeRes = await storageGet('settings:homeOpening', false);
+    if(homeRes && homeRes.value){
+      try{ const hv = JSON.parse(homeRes.value); homeOpeningBalance = num(hv.balance); homeOpeningDate = hv.date || ''; }catch(e){}
+    }
+    const ymCurrent = dateIso.slice(0,7);
+    const allEntries = [];
+    if(homeOpeningDate){
+      let cur = homeOpeningDate.slice(0,7);
+      while(cur <= ymCurrent){
+        const mKeys = await storageList('entry:' + cur, false);
+        if(mKeys && mKeys.length){
+          const mResults = await Promise.all(mKeys.map(k => storageGet(k, false)));
+          mResults.forEach(r=>{ if(r && r.value){ try{ allEntries.push(JSON.parse(r.value)); }catch(e){} } });
+        }
+        const [cy, cm] = cur.split('-').map(Number);
+        cur = cm === 12 ? `${cy+1}-01` : `${cy}-${String(cm+1).padStart(2,'0')}`;
+      }
+    }
+    return homeOpeningBalance + allEntries.reduce((s,e)=>{
+      if(homeOpeningDate && e.date < homeOpeningDate) return s;
+      if(e.date > dateIso) return s;
+      return s + num(e.cashSendToHome) - num(e.cashReceivedFromHome);
+    }, 0);
+  }
+
+  function buildJpegBlob(entry, dateIso, bizName, homeBalance){
     // Draws the same two-column layout as the on-screen Day Report
     const W = 1000, S = 2, PAD = 28, GAP = 20;
     const canvas = document.createElement('canvas');
@@ -2679,8 +2707,31 @@
       ctx.fillStyle = C.soft; ctx.font = '600 14px ' + FONT;
       ctx.fillText(niceDate(dateIso), PAD, 74);
 
+      // balance cards (same as the two cards on screen)
+      function card(x, color, label, sub, value){
+        const cy = 114, ch = 88;
+        ctx.save(); rr(x, cy, colW, ch, 14); ctx.clip();
+        ctx.fillStyle = '#FFFFFF'; ctx.fillRect(x, cy, colW, ch);
+        ctx.fillStyle = color; ctx.fillRect(x, cy, colW, 4);
+        ctx.restore();
+        ctx.strokeStyle = '#E1E8F7'; ctx.lineWidth = 1; rr(x+0.5, cy+0.5, colW-1, ch-1, 14); ctx.stroke();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = C.soft; ctx.font = '500 14px ' + FONT;
+        ctx.fillText(label, x+18, cy + 30);
+        let vy = cy + 66;
+        if(sub){
+          ctx.font = '400 11px "Courier New", monospace'; ctx.fillStyle = '#6B7A99';
+          ctx.fillText(sub, x+18, cy + 46);
+          vy = cy + 72;
+        }
+        ctx.font = '800 26px ' + FONT; ctx.fillStyle = color;
+        ctx.fillText(value, x+18, vy);
+      }
+      card(PAD, C.brand, 'Current Cash Balance', 'As of ' + niceDate(dateIso), fmt(num(entry.closingBalance)));
+      card(PAD + colW + GAP, C.orange, 'Home Cash Balance', '', fmt(num(homeBalance)));
+
       // two columns
-      const top = 96 + 18;
+      const top = 114 + 88 + 18;
       const hL = drawTable(left, PAD, top, colW);
       const hR = drawTable(right, PAD + colW + GAP, top, colW);
       let y = top + Math.max(hL, hR) + 20;
@@ -2708,7 +2759,8 @@
       const res = await storageGet(entryKey(dateIso), false);
       if(!res || !res.value) throw new Error('No saved entry found for this date.');
       const entry = JSON.parse(res.value);
-      const jpegBlob = await buildJpegBlob(entry, dateIso, bizName);
+      const homeBal = await getHomeCashAsOf(dateIso);
+      const jpegBlob = await buildJpegBlob(entry, dateIso, bizName, homeBal);
       const url = URL.createObjectURL(jpegBlob);
       const win = window.open(url, '_blank');
       if(!win){
@@ -2747,7 +2799,8 @@
       if(!res || !res.value) throw new Error('No saved entry found for this date — load/save the entry first.');
       const entry = JSON.parse(res.value);
       fileName = 'cash-book-' + dateIso + '.jpg';
-      jpegBlob = await buildJpegBlob(entry, dateIso, bizName);
+      const homeBal = await getHomeCashAsOf(dateIso);
+      jpegBlob = await buildJpegBlob(entry, dateIso, bizName, homeBal);
       if(!jpegBlob || jpegBlob.size === 0) throw new Error('Image generation produced an empty file.');
     } catch(err){
       console.error('JPEG build failed:', err);
@@ -4414,7 +4467,7 @@ if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
 <script>
 // ===== App version & update check =====
 // Change this number every time you publish a new version of the software.
-const APP_VERSION = '1.0.5';
+const APP_VERSION = '1.0.6';
 
 (function(){
   const btn = document.getElementById('versionBtn');
