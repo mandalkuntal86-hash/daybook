@@ -912,6 +912,21 @@
   .two-col > div:last-child table.ledger tr.total-row td{background:var(--tint-orange); color:#9A3412; border-top:2px solid var(--rule);}
   .expense-sub{font-size:12.5px; color:#5B6A8C; font-weight:500;}
   table.ledger td.lab.expense-sub{color:#5B6A8C;}
+  /* compact expense rows in day report */
+  .two-col > div:last-child table.ledger td.lab{width:auto;}
+  table.ledger tr.exp-row td{padding:6px 12px !important; line-height:1.3; font-size:13.5px;}
+  table.ledger tr.exp-row td.lab{font-weight:700;}
+  table.ledger tr.exp-row .exp-narr{font-weight:500; font-size:12px; color:#6B7A99;}
+  /* compact left-hand balance table + rest of the day report */
+  .ledger-sheet table.ledger td{padding:6px 12px !important; line-height:1.3; font-size:13.5px;}
+  .ledger-sheet table.ledger td.lab{width:auto; white-space:nowrap;}
+  .ledger-sheet table.ledger tr.closing-row td{padding:8px 14px !important; font-size:14.5px;}
+  .ledger-sheet table.ledger tr.total-row td{padding:7px 12px !important;}
+  .ledger-sheet .denom-report-row td{padding:5px 12px 7px !important;}
+  .ledger-sheet .denom-report{padding:5px 10px; line-height:1.45; font-size:11.5px;}
+  .ledger-sheet .ledger-head{margin:0 0 10px; padding:12px 22px 10px;}
+  .ledger-sheet{padding-bottom:14px;}
+  .two-col > div:last-child table.ledger td.lab{white-space:normal;}
   .denom-report{background:var(--tint-violet); color:#3B1F9A; border-color:#D9CCFA;}
   .denom-report-row td{background:#FAF7FF; border-color:#E6ECF8;}
 
@@ -2328,8 +2343,8 @@
       ? entry.expenses.map(e => {
           const cat = e.category || e.label || 'Expense';
           const tag = (e.type === 'contra') ? '<span class="tag-contra">Contra</span>' : '';
-          const narration = e.narration ? `<div class="expense-sub">${escapeHtml(e.narration)}</div>` : '';
-          return `<tr><td class="lab">${tag}${escapeHtml(cat)}</td><td class="amt">${fmt(num(e.amount))}</td></tr>${narration ? `<tr><td class="lab" colspan="1">${narration}</td><td class="amt"></td></tr>` : ''}`;
+          const narration = e.narration ? ` <span class="expense-sub exp-narr">· ${escapeHtml(e.narration)}</span>` : '';
+          return `<tr class="exp-row"><td class="lab">${tag}${escapeHtml(cat)}${narration}</td><td class="amt">${fmt(num(e.amount))}</td></tr>`;
         }).join('')
       : `<tr><td class="lab expense-sub">No expenses recorded</td><td class="amt">—</td></tr>`;
 
@@ -2504,128 +2519,179 @@
   }
 
   function buildJpegBlob(entry, dateIso, bizName){
-    const W = 900;
-    const marginX = 50;
+    // Draws the same two-column layout as the on-screen Day Report
+    const W = 1000, S = 2, PAD = 28, GAP = 20;
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
+    const FONT = 'Inter, "Segoe UI", Arial, sans-serif';
+    const C = {
+      navy:'#0F2A78', brand:'#2158E8', ink:'#1C2A4D', soft:'#5B6A8C', line:'#E6ECF8',
+      border:'#D5DFF5', labBg:'#F4F7FF', orange:'#F26B21', expLab:'#FFF8F2',
+      totBg:'#DCE8FF', expTot:'#FFEBDD', expTotInk:'#9A3412',
+      denomWrap:'#F8F6FF', denomBg:'#EDE7FC', denomBorder:'#D9CFF5', denomInk:'#4C1D95', green:'#16994F'
+    };
+    const colW = (W - 2*PAD - GAP) / 2;
 
-    const leather = '#1450C4';
-    const gold = '#7C3AED';
-    const ink = '#1F2A3A';
-    const inkSoft = '#64748B';
-    const good = '#16A34A';
-    const lineCol = '#D9E3F2';
-    const paper = '#EEF3FB';
+    function rr(x,y,w,h,r){
+      ctx.beginPath();
+      ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+      ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+    }
+    function measure(text, font){ ctx.font = font; return ctx.measureText(text).width; }
+    function wrapText(text, font, maxW){
+      ctx.font = font;
+      const words = String(text).split(/\s+/).filter(Boolean);
+      const lines = []; let cur = '';
+      words.forEach(w => {
+        const t = cur ? cur + ' ' + w : w;
+        if(ctx.measureText(t).width <= maxW || !cur) cur = t;
+        else { lines.push(cur); cur = w; }
+      });
+      if(cur) lines.push(cur);
+      return lines.length ? lines : [''];
+    }
 
-    // First pass at a generous height; we trim/redraw using actual content height
+    // ----- row builders: each returns {h, draw(x,y,w)} -----
+    function simpleRow(label, value, o){
+      o = o || {};
+      const h = o.h || 34;
+      return { h, draw(x,y,w){
+        const lw = w * 0.6;
+        ctx.fillStyle = o.labBg || C.labBg; ctx.fillRect(x, y, o.amtBg === o.labBg ? w : lw, h);
+        if(o.amtBg !== o.labBg){ ctx.fillStyle = o.amtBg || '#FFFFFF'; ctx.fillRect(x+lw, y, w-lw, h); }
+        if(o.top){ ctx.fillStyle = o.top; ctx.fillRect(x, y, w, 2); }
+        ctx.fillStyle = C.line; ctx.fillRect(x, y+h-1, w, 1);
+        ctx.fillStyle = o.color || C.ink;
+        ctx.font = (o.bold ? '700 ' : '500 ') + (o.size || 13.5) + 'px ' + FONT;
+        ctx.textAlign = 'left'; ctx.fillText(label, x+14, y + h/2 + 4.5);
+        ctx.font = '700 ' + (o.size || 13.5) + 'px ' + FONT;
+        ctx.textAlign = 'right'; ctx.fillText(value, x+w-14, y + h/2 + 4.5);
+        ctx.textAlign = 'left';
+      }};
+    }
+    function expLines(cat, narr, innerW){
+      const catFont = '700 13.5px ' + FONT, narrFont = '500 11.5px ' + FONT;
+      const lines = wrapText(cat, catFont, innerW).map(t => [{t, f:catFont, c:C.ink}]);
+      if(narr){
+        const nt = '· ' + narr;
+        const last = lines[lines.length-1];
+        const lw = measure(last[0].t, catFont);
+        if(lw + 6 + measure(nt, narrFont) <= innerW){
+          last.push({t:nt, f:narrFont, c:C.soft, gap:6});
+        } else {
+          wrapText(narr, narrFont, innerW).forEach(t => lines.push([{t, f:narrFont, c:C.soft}]));
+        }
+      }
+      return lines;
+    }
+    function expRow(cat, narr, value, labW){
+      const lines = expLines(cat, narr, labW - 28);
+      const h = Math.max(34, lines.length * 17 + 16);
+      return { h, draw(x,y,w){
+        ctx.fillStyle = C.expLab; ctx.fillRect(x, y, labW, h);
+        ctx.fillStyle = '#FFFFFF'; ctx.fillRect(x+labW, y, w-labW, h);
+        ctx.fillStyle = C.line; ctx.fillRect(x, y+h-1, w, 1);
+        lines.forEach((segs, i) => {
+          let cx = x + 14; const by = y + 8 + 13 + i*17;
+          segs.forEach(sg => {
+            cx += sg.gap || 0;
+            ctx.font = sg.f; ctx.fillStyle = sg.c; ctx.textAlign = 'left';
+            ctx.fillText(sg.t, cx, by); cx += ctx.measureText(sg.t).width;
+          });
+        });
+        ctx.font = '700 13.5px ' + FONT; ctx.fillStyle = C.ink; ctx.textAlign = 'right';
+        ctx.fillText(value, x+w-14, y + 8 + 13); ctx.textAlign = 'left';
+      }};
+    }
+    function drawTable(rows, x, y, w){
+      const total = rows.reduce((s,r)=>s+r.h, 0);
+      ctx.save(); rr(x, y, w, total, 12); ctx.clip();
+      let cy = y; rows.forEach(r => { r.draw(x, cy, w); cy += r.h; });
+      ctx.restore();
+      ctx.strokeStyle = C.border; ctx.lineWidth = 1; rr(x+0.5, y+0.5, w-1, total-1, 12); ctx.stroke();
+      return total;
+    }
+
+    // ----- build left table -----
+    const left = [
+      simpleRow('Opening Balance', fmt(entry.openingBalance)),
+      simpleRow('Cash Received From Home', fmt(entry.cashReceivedFromHome)),
+      simpleRow('Today Cash Sale & Receipt In Cash', fmt(entry.todayCashSale)),
+      simpleRow('Total Cash', fmt(entry.totalCash), { bold:true, labBg:C.totBg, amtBg:C.totBg, color:C.navy, top:C.brand, h:36 }),
+      simpleRow('Balance Cash', fmt(entry.balanceCash)),
+      simpleRow('Cash Send To Home', fmt(entry.cashSendToHome))
+    ];
+    const denoms = (entry.cashSendToHomeDenomination || []).slice().sort((a,b)=>b.note-a.note);
+    if(denoms.length){
+      const bh = denoms.length * 20 + 16, h = bh + 14;
+      left.push({ h, draw(x,y,w){
+        ctx.fillStyle = C.denomWrap; ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = C.denomBg; rr(x+12, y+7, w-24, bh, 7); ctx.fill();
+        ctx.strokeStyle = C.denomBorder; ctx.lineWidth = 1; rr(x+12.5, y+7.5, w-25, bh-1, 7); ctx.stroke();
+        ctx.font = '700 12px ' + FONT; ctx.fillStyle = C.denomInk; ctx.textAlign = 'left';
+        denoms.forEach((d,i) => ctx.fillText('₹' + d.note + ' × ' + d.qty + ' = ' + fmt(d.amount), x+24, y + 7 + 8 + 14 + i*20 - 2));
+      }});
+    }
+    left.push(simpleRow('Closing Balance', fmt(entry.closingBalance), { bold:true, labBg:C.green, amtBg:C.green, color:'#FFFFFF', h:42, size:14.5 }));
+
+    // ----- build right table -----
+    const labW = colW * 0.64;
+    const right = [{ h:34, draw(x,y,w){
+      ctx.fillStyle = C.orange; ctx.fillRect(x, y, w, 34);
+      ctx.font = '800 13.5px ' + FONT; ctx.fillStyle = '#FFFFFF'; ctx.textAlign = 'left';
+      ctx.fillText('Expense', x+14, y + 21.5);
+    }}];
+    if((entry.expenses||[]).length){
+      entry.expenses.forEach(e => {
+        const cat = (e.type === 'contra' ? '(Contra) ' : '') + (e.category || e.label || 'Expense');
+        right.push(expRow(cat, e.narration || '', fmt(num(e.amount)), labW));
+      });
+    } else {
+      right.push(expRow('No expenses recorded', '', '—', labW));
+    }
+    const depList = (entry.deposits && entry.deposits.length) ? entry.deposits
+      : (num(entry.cashDepositToBank) > 0 ? [{amount: entry.cashDepositToBank, note:''}] : []);
+    if(depList.length){
+      depList.forEach((d,i) => right.push(expRow('Cash Deposit To Bank' + (depList.length>1 ? ' #'+(i+1) : ''), d.note || '', fmt(num(d.amount)), labW)));
+    } else {
+      right.push(expRow('Cash Deposit To Bank', '', fmt(0), labW));
+    }
+    right.push(simpleRow('Total', fmt(entry.totalExpenseSide), { bold:true, labBg:C.expTot, amtBg:C.expTot, color:C.expTotInk, top:C.orange, h:38 }));
+
     function render(H){
-      canvas.width = W; canvas.height = H;
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0,0,W,H);
-      ctx.textBaseline = 'alphabetic';
+      canvas.width = W * S; canvas.height = H * S;
+      ctx.setTransform(S,0,0,S,0,0);
+      ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0,0,W,H);
+      ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
 
-      let y = 50;
-      ctx.fillStyle = gold;
-      ctx.font = '700 12px Arial, sans-serif';
-      ctx.fillText('DAILY CASH BOOK', marginX, y);
-      y += 30;
+      // top colour bar
+      const g = ctx.createLinearGradient(0,0,W,0);
+      g.addColorStop(0,'#2158E8'); g.addColorStop(0.6,'#7C3AED'); g.addColorStop(1,'#F26B21');
+      ctx.fillStyle = g; ctx.fillRect(0,0,W,5);
 
-      ctx.fillStyle = leather;
-      ctx.font = '700 26px Georgia, serif';
-      ctx.fillText(bizName || 'Daily Cash Book', marginX, y);
-      y += 22;
+      // header
+      const hg = ctx.createLinearGradient(0,5,0,95);
+      hg.addColorStop(0,'#EDF3FF'); hg.addColorStop(1,'#FFFFFF');
+      ctx.fillStyle = hg; ctx.fillRect(0,5,W,90);
+      ctx.fillStyle = '#DCE5F7'; ctx.fillRect(0,95,W,1);
+      ctx.fillStyle = C.navy; ctx.font = '800 26px ' + FONT;
+      ctx.fillText(bizName || 'Daily Cash Book', PAD, 49);
+      ctx.fillStyle = C.soft; ctx.font = '600 14px ' + FONT;
+      ctx.fillText(niceDate(dateIso), PAD, 74);
 
-      ctx.fillStyle = inkSoft;
-      ctx.font = 'italic 14px Arial, sans-serif';
-      ctx.fillText(niceDate(dateIso), marginX, y);
-      y += 16;
+      // two columns
+      const top = 96 + 18;
+      const hL = drawTable(left, PAD, top, colW);
+      const hR = drawTable(right, PAD + colW + GAP, top, colW);
+      let y = top + Math.max(hL, hR) + 20;
 
-      ctx.strokeStyle = gold; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(marginX, y); ctx.lineTo(W - marginX, y); ctx.stroke();
-      y += 32;
-
-      function row(label, value, opts){
-        opts = opts || {};
-        ctx.font = (opts.bold ? '700 ' : '400 ') + (opts.size || 15) + 'px Arial, sans-serif';
-        ctx.fillStyle = opts.color || ink;
-        ctx.textAlign = 'left';
-        ctx.fillText(label, marginX, y);
-        ctx.font = '700 ' + (opts.size || 15) + 'px "Courier New", monospace';
-        ctx.fillStyle = opts.color || ink;
-        ctx.textAlign = 'right';
-        ctx.fillText(value, W - marginX, y);
-        ctx.textAlign = 'left';
-        y += opts.gap || 28;
-      }
-      function subline(text, color){
-        ctx.font = '400 12px "Courier New", monospace';
-        ctx.fillStyle = color || inkSoft;
-        ctx.fillText(text, marginX + 14, y);
-        y += 18;
-      }
-      function heading(text){
-        ctx.font = '700 16px Georgia, serif';
-        ctx.fillStyle = leather;
-        ctx.fillText(text, marginX, y);
-        y += 24;
-      }
-      function ruleLine(){
-        ctx.strokeStyle = lineCol; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(marginX, y); ctx.lineTo(W - marginX, y); ctx.stroke();
-        y += 18;
-      }
-      function sectionGap(){ y += 8; }
-
-      row('Opening Balance', fmt(entry.openingBalance));
-      row('Cash Received From Home', fmt(entry.cashReceivedFromHome));
-      row('Today Cash Sale & Receipt In Cash', fmt(entry.todayCashSale));
-      ruleLine();
-      ctx.fillStyle = paper; ctx.fillRect(marginX-10, y-22, W-2*marginX+20, 30);
-      row('Total Cash', fmt(entry.totalCash), { bold: true, size: 16 });
-      sectionGap();
-
-      const expSum = (entry.expenses||[]).reduce((s,x)=>s+num(x.amount),0);
-      if((entry.expenses||[]).length){
-        heading('Expenses');
-        entry.expenses.forEach(e=>{
-          row('  ' + (e.category || 'Expense'), fmt(e.amount), { size: 13, gap: 20 });
-          if(e.narration) subline(e.narration);
-        });
-        row('Total Expense', fmt(expSum), { bold: true, gap: 24 });
-        sectionGap();
-      }
-
-      const depTotal = (entry.deposits||[]).reduce((s,d)=>s+num(d.amount),0);
-      if(depTotal > 0){
-        heading('Cash Deposit To Bank');
-        entry.deposits.forEach(d=>{
-          if(num(d.amount)) row('  Deposit', fmt(d.amount), { size: 13, gap: 20 });
-          if(d.note) subline(d.note);
-        });
-        row('Total Deposit', fmt(depTotal), { bold: true, gap: 24 });
-        sectionGap();
-      }
-
-      row('Balance Cash', fmt(entry.balanceCash));
-      row('Cash Send To Home', fmt(entry.cashSendToHome));
-      if(entry.cashSendToHomeDenomination && entry.cashSendToHomeDenomination.length){
-        const denomStr = entry.cashSendToHomeDenomination.slice().sort((a,b)=>b.note-a.note)
-          .map(d=>'Rs.' + d.note + ' x ' + d.qty + ' = ' + fmt(d.amount)).join('   |   ');
-        subline(denomStr);
-      }
-      ruleLine();
-      ctx.fillStyle = '#E8F5EC'; ctx.fillRect(marginX-10, y-24, W-2*marginX+20, 34);
-      row('Closing Balance', fmt(entry.closingBalance), { bold: true, size: 17, color: good, gap: 30 });
-
-      ctx.font = 'italic 11px Arial, sans-serif';
-      ctx.fillStyle = inkSoft;
-      ctx.fillText('Generated from Daily Cash Book', marginX, y + 10);
-      y += 30;
-
+      ctx.font = 'italic 11px ' + FONT; ctx.fillStyle = '#8A97B5';
+      ctx.fillText('Generated from Daily Cash Book', PAD, y);
+      y += 18;
       return y;
     }
 
-    const neededH = render(2400); // throwaway render to measure content height
+    const neededH = Math.ceil(render(4000));
     render(neededH);
 
     return new Promise(resolve=>{
@@ -4348,7 +4414,7 @@ if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
 <script>
 // ===== App version & update check =====
 // Change this number every time you publish a new version of the software.
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.5';
 
 (function(){
   const btn = document.getElementById('versionBtn');
