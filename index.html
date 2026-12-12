@@ -1777,7 +1777,7 @@
       parsedData.expenses.forEach(item => addExpenseRow(item.type || 'expense', item.category || 'Expense', item.amount || 0, item.narration || ''));
     }
     if($('todaySale').value !== ''){
-      $('currentCash').value = (num($('openingBalance').value) + num($('cashFromHome').value) + num($('todaySale').value)).toFixed(2);
+      $('currentCash').value = (num($('cashFromHome').value) + num($('todaySale').value)).toFixed(2);
     }
     clearDenomGrid();
     updateDenomTotal();
@@ -2100,7 +2100,7 @@
     return {expenseSum, totalCash, totalExpenseSide, balanceCash, closingBalance};
   }
 
-  // Today Cash Sale = Current Cash Balance - (Opening Balance + Cash Received From Home)
+  // Today Cash Sale = Current Cash Balance - Cash Received From Home
   function syncSaleFromCurrent(){
     const cur = $('currentCash').value;
     const sale = $('todaySale');
@@ -2111,9 +2111,9 @@
       hint.textContent = 'Enter Current Cash Balance to calculate';
       return;
     }
-    const v = num(cur) - (num($('openingBalance').value) + num($('cashFromHome').value));
+    const v = num(cur) - num($('cashFromHome').value);
     sale.value = (Math.round(v * 100) / 100).toFixed(2);
-    hint.textContent = 'Auto: Current Cash − (Opening + Cash From Home)';
+    hint.textContent = 'Auto: Current Cash − Cash From Home';
   }
 
   function recalcLive(){
@@ -2172,7 +2172,7 @@
         $('openingBalance').value = v.openingBalance ?? 0;
         $('cashFromHome').value = v.cashReceivedFromHome ?? 0;
         $('todaySale').value = v.todayCashSale ?? 0;
-        $('currentCash').value = ((Number(v.openingBalance) || 0) + (Number(v.cashReceivedFromHome) || 0) + (Number(v.todayCashSale) || 0)).toFixed(2);
+        $('currentCash').value = ((Number(v.cashReceivedFromHome) || 0) + (Number(v.todayCashSale) || 0)).toFixed(2);
         syncSaleFromCurrent();
         $('cashToHome').value = v.cashSendToHome ?? 0;
         setDenomGrid(v.cashSendToHomeDenomination || []);
