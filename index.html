@@ -351,6 +351,49 @@
   }
   .denom-report .denom-line{display:block;}
 
+
+  /* ---------- Cash counting side sheet (New Entry) ---------- */
+  #panel-entry{position:relative;}
+  .count-wrap{margin-top:18px;}
+  .count-stack{display:flex; flex-direction:column; gap:14px;}
+  .count-sheet{
+    background:#fff; border:1px solid #DCE5F7; border-radius:14px; padding:0 0 12px;
+    box-shadow:0 6px 18px rgba(33,88,232,.08); overflow:hidden; max-width:420px;
+  }
+  .count-sheet::before{content:''; display:block; height:4px; background:linear-gradient(90deg,#2158E8,#7C3AED 60%,#F26B21);}
+  .count-title{font-weight:800; font-size:15px; color:#0F2A78; padding:12px 14px 0;}
+  .count-sub{font-size:11.5px; color:#5B6A8C; padding:2px 14px 8px;}
+  table.count-tbl{width:calc(100% - 20px); margin:0 10px; border-collapse:collapse; font-size:13.5px;}
+  table.count-tbl td{border:1px solid #D5DFF5; padding:4px 6px; text-align:center; font-family:'IBM Plex Mono',monospace;}
+  table.count-tbl td.c-lab{font-weight:700; background:#F4F7FF; width:26%; color:#1C2A4D;}
+  table.count-tbl td.c-name{font-weight:700; background:#F4F7FF; color:#1C2A4D; font-family:inherit; font-size:12.5px; letter-spacing:.2px;}
+  table.count-tbl td.c-amt, table.count-tbl td.c-auto{text-align:right; font-weight:700; color:#1C2A4D; padding-right:10px;}
+  table.count-tbl td.c-auto{background:#EEF2F8;}
+  table.count-tbl tr.c-extra td.c-auto{background:#E8F5EC; color:#16994F;}
+  table.count-tbl tr.c-extra.short td.c-auto{background:#FDECEC; color:#C0392B;}
+  table.count-tbl input{
+    width:100%; box-sizing:border-box; padding:6px 8px; border:1px solid #D5DFF5; border-radius:7px;
+    font-family:'IBM Plex Mono',monospace; font-size:13.5px; text-align:right; background:#FAFCFF;
+  }
+  table.count-tbl td.c-pcs{width:30%;}
+  .count-hint{font-size:11.5px; color:#5B6A8C; padding:8px 14px 0;}
+  .prev-extra{
+    background:#fff; border:1px solid #DCE5F7; border-radius:14px; padding:10px 14px 11px; margin-bottom:14px;
+    box-shadow:0 6px 18px rgba(33,88,232,.08); max-width:420px; border-top:4px solid #16994F;
+  }
+  .prev-extra.short{border-top-color:#C0392B;}
+  .prev-extra .pe-label{font-size:13px; color:#5B6A8C; font-weight:600;}
+  .prev-extra .pe-date{font-family:'IBM Plex Mono',monospace; font-size:10.5px; color:#6B7A99; margin-top:1px;}
+  .prev-extra .pe-val{font-size:21px; font-weight:800; color:#16994F; margin-top:3px;}
+  .prev-extra.short .pe-val{color:#C0392B;}
+  .prev-extra .pe-val small{font-size:12px; font-weight:600; color:#5B6A8C;}
+  @media (min-width:1620px){
+    .count-wrap{position:absolute; top:0; bottom:0; left:calc(100% + 18px); width:290px; margin:0;}
+    .count-stack{position:sticky; top:16px;}
+    .prev-extra{position:absolute; left:0; right:0; bottom:calc(100% + 10px); margin-bottom:0;}
+  }
+  @media print{ .count-wrap{display:none !important;} }
+
   /* ---------- Live summary : the signature element ---------- */
   .summary-grid{
     display:grid; grid-template-columns:repeat(4, 1fr); gap:14px; margin-top:6px;
@@ -1124,6 +1167,28 @@
         <button class="btn btn-danger" id="deleteEntryBtn" type="button" style="display:none;">Delete this day's entry</button>
       </div>
       <div class="status-msg" id="entryStatus"></div>
+    </div>
+
+    <!-- Cash counting sheet: saved with the entry, never shown in Day Report -->
+    <div class="count-wrap" id="countWrap">
+      <div class="prev-extra" id="prevExtra" style="display:none;"></div>
+      <div class="count-stack">
+        <aside class="count-sheet" id="countSheet">
+          <div class="count-title">Cash Counting</div>
+          <div class="count-sub">Saved with this entry · not shown in Day Report</div>
+          <table class="count-tbl">
+            <tbody id="countNotes"></tbody>
+            <tbody>
+              <tr><td class="c-name">COIN</td><td colspan="2"><input type="number" min="0" step="0.01" id="cntCoin" placeholder="0"></td></tr>
+              <tr><td class="c-name">SMART WORLD</td><td colspan="2" class="c-auto" id="cntSmart">0</td></tr>
+              <tr><td class="c-name">SHOWROOM</td><td colspan="2"><input type="number" min="0" step="0.01" id="cntShowroom" placeholder="0"></td></tr>
+              <tr><td class="c-name">CASH TALLY</td><td colspan="2"><input type="number" min="0" step="0.01" id="cntTally" placeholder="0"></td></tr>
+              <tr class="c-extra" id="cntExtraRow"><td class="c-name">EXTRA</td><td colspan="2" class="c-auto" id="cntExtra">—</td></tr>
+            </tbody>
+          </table>
+          <div class="count-hint" id="cntHint">Smart World = notes total + coin. Extra = (Smart World + Showroom) − Cash Tally.</div>
+        </aside>
+      </div>
     </div>
   </section>
 
@@ -2182,6 +2247,114 @@
   }
   let isExistingEntry = false;
 
+  /* ================= Cash counting sheet ================= */
+  const COUNT_NOTES = [500,200,100,50,20,10];
+  const cf = (n)=> Number(n||0).toLocaleString('en-IN', {minimumFractionDigits:0, maximumFractionDigits:2});
+  (function buildCountRows(){
+    $('countNotes').innerHTML = COUNT_NOTES.map(n =>
+      `<tr><td class="c-lab">${n}</td><td class="c-pcs"><input type="number" min="0" step="1" inputmode="numeric" class="cnt-pcs" data-note="${n}" placeholder="0"></td><td class="c-amt" data-amt="${n}">0</td></tr>`
+    ).join('');
+  })();
+
+  function recalcCount(){
+    let notesTotal = 0;
+    document.querySelectorAll('.cnt-pcs').forEach(inp=>{
+      const n = Number(inp.dataset.note);
+      const amt = Math.max(0, num(inp.value)) * n;
+      notesTotal += amt;
+      document.querySelector(`[data-amt="${n}"]`).textContent = cf(amt);
+    });
+    const coin = num($('cntCoin').value);
+    const smart = notesTotal + coin;
+    $('cntSmart').textContent = cf(smart);
+    const row = $('cntExtraRow');
+    row.classList.remove('short');
+    if($('cntTally').value === ''){
+      $('cntExtra').textContent = '—';
+      $('cntHint').textContent = 'Smart World = notes total + coin. Extra = (Smart World + Showroom) − Cash Tally.';
+      return null;
+    }
+    const extra = Math.round((smart + num($('cntShowroom').value) - num($('cntTally').value)) * 100) / 100;
+    $('cntExtra').textContent = cf(extra);
+    if(extra < 0) row.classList.add('short');
+    $('cntHint').textContent = extra > 0 ? 'Cash is ₹' + cf(extra) + ' more than Tally (extra).'
+                            : extra < 0 ? 'Cash is ₹' + cf(-extra) + ' less than Tally (short).'
+                            : 'Cash matches Tally.';
+    return extra;
+  }
+  document.querySelectorAll('.cnt-pcs, #cntCoin, #cntShowroom, #cntTally').forEach(el=> el.addEventListener('input', recalcCount));
+
+  // returns the saved shape, or null when nothing was entered
+  function getCountData(){
+    const notes = [];
+    document.querySelectorAll('.cnt-pcs').forEach(inp=>{
+      const note = Number(inp.dataset.note), pcs = Math.max(0, Math.round(num(inp.value)));
+      notes.push({note, pcs, amount: pcs * note});
+    });
+    const any = notes.some(n=>n.pcs>0) || $('cntCoin').value !== '' || $('cntShowroom').value !== '' || $('cntTally').value !== '';
+    if(!any) return null;
+    const notesTotal = notes.reduce((s,n)=>s+n.amount,0);
+    const coin = num($('cntCoin').value), showroom = num($('cntShowroom').value);
+    const tallyEntered = $('cntTally').value !== '';
+    const tally = num($('cntTally').value);
+    const smartWorld = notesTotal + coin;
+    return {
+      notes, notesTotal, coin, smartWorld, showroom,
+      cashTally: tallyEntered ? tally : null,
+      extra: tallyEntered ? Math.round((smartWorld + showroom - tally) * 100) / 100 : null
+    };
+  }
+  function setCountSheet(c){
+    document.querySelectorAll('.cnt-pcs').forEach(inp=>{
+      const found = c && c.notes ? c.notes.find(n=>Number(n.note) === Number(inp.dataset.note)) : null;
+      inp.value = found && found.pcs ? found.pcs : '';
+    });
+    $('cntCoin').value = c && c.coin ? c.coin : '';
+    $('cntShowroom').value = c && c.showroom ? c.showroom : '';
+    $('cntTally').value = c && c.cashTally !== null && c.cashTally !== undefined ? c.cashTally : '';
+    recalcCount();
+  }
+
+  // Last saved count before a date (shown only when starting a new day's entry)
+  async function findPreviousCount(beforeDateIso){
+    const keys = await storageList('entry:', false);
+    const dates = keys.map(k=>k.replace('entry:','')).filter(d=>d < beforeDateIso).sort().reverse();
+    for(const d of dates.slice(0, 20)){
+      const res = await storageGet(entryKey(d), false);
+      if(!res || !res.value) continue;
+      try{
+        const v = JSON.parse(res.value);
+        if(v.cashCount) return {date: d, count: v.cashCount};
+      }catch(e){}
+    }
+    return null;
+  }
+  let prevCountToken = 0;
+  // Shows only the previous day's Extra (no denominations) when starting a new day's entry
+  async function renderPrevCount(dateIso){
+    const box = $('prevExtra');
+    const token = ++prevCountToken;
+    box.style.display = 'none'; box.innerHTML = ''; box.classList.remove('short'); box.style.borderTopColor = '';
+    if(!dateIso) return;
+    const p = await findPreviousCount(dateIso);
+    if(token !== prevCountToken) return;
+    const ex = p ? p.count.extra : null;
+    if(p && ex !== null && ex !== undefined){
+      if(ex < 0) box.classList.add('short');
+      box.innerHTML = `
+        <div class="pe-label">Previous Day Extra</div>
+        <div class="pe-date">As of ${niceDate(p.date)}</div>
+        <div class="pe-val">${ex < 0 ? '− ' + fmt(-ex) + ' <small>short</small>' : fmt(ex) + (ex > 0 ? ' <small>extra</small>' : '')}</div>`;
+    } else {
+      box.innerHTML = `
+        <div class="pe-label">Previous Day Extra</div>
+        <div class="pe-date">${p ? 'As of ' + niceDate(p.date) : 'No cash count saved yet'}</div>
+        <div class="pe-val" style="color:#8A97B5;">—</div>`;
+      box.style.borderTopColor = '#C9D3EA';
+    }
+    box.style.display = 'block';
+  }
+
   async function loadEntryIntoForm(dateIso){
     const res = await storageGet(entryKey(dateIso), false);
     clearExpenseRows();
@@ -2208,6 +2381,8 @@
         } else {
           addDepositRow('', '');
         }
+        setCountSheet(v.cashCount || null);
+        renderPrevCount('');
         $('entryLoadHint').textContent = 'Existing entry for ' + niceDate(dateIso) + ' loaded — editing it.';
         $('deleteEntryBtn').style.display = 'inline-block';
         isExistingEntry = true;
@@ -2225,6 +2400,8 @@
     $('currentCash').value = ''; syncSaleFromCurrent();
     $('cashToHome').value = 0;
     clearDenomGrid();
+    setCountSheet(null);
+    renderPrevCount(dateIso);
     $('entryLoadHint').textContent = prev !== null
       ? 'No entry yet for ' + niceDate(dateIso) + '. Opening balance pulled from ' + niceDate(prev.date) + "'s closing balance."
       : 'No entry yet for ' + niceDate(dateIso) + '. This looks like your first entry — set an opening balance.';
@@ -2248,6 +2425,7 @@
     }
     const prev = await findPreviousClosing(dateIso);
     $('openingBalance').value = prev !== null ? prev.closingBalance.toFixed(2) : 0;
+    renderPrevCount(dateIso);
     recalcLive();
     $('entryLoadHint').textContent = prev !== null
       ? 'Opening balance pulled from ' + niceDate(prev.date) + "'s closing balance."
@@ -2264,6 +2442,7 @@
     clearDepositRows();
     addDepositRow('', '');
     clearDenomGrid();
+    setCountSheet(null);
     $('cashToHome').value = 0;
     recalcLive();
   }
@@ -2298,6 +2477,7 @@
       cashDepositToBank: deposit,
       cashSendToHome: toHome,
       cashSendToHomeDenomination: getDenomBreakdown(),
+      cashCount: getCountData(),
       totalCash: t.totalCash,
       totalExpenseSide: t.totalExpenseSide,
       balanceCash: t.balanceCash,
@@ -2313,6 +2493,7 @@
       blankEntryForm();
       $('deleteEntryBtn').style.display = 'none';
       $('entryDate').value = '';
+      renderPrevCount('');
       $('entryLoadHint').textContent = 'Entry saved! Pick the same date again to view/edit, or pick a new date for next entry.';
     } else {
       showEntryStatus('Could not save — please try again.', true);
@@ -4483,7 +4664,7 @@ if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
 <script>
 // ===== App version & update check =====
 // Change this number every time you publish a new version of the software.
-const APP_VERSION = '1.0.7';
+const APP_VERSION = '1.0.10';
 
 (function(){
   const btn = document.getElementById('versionBtn');
