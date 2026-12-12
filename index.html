@@ -2852,10 +2852,26 @@
   }
 
   $('loadDayBtn').addEventListener('click', ()=> loadDayReport($('dayReportDate').value));
-  $('printDayBtn').addEventListener('click', ()=>{
+  $('printDayBtn').addEventListener('click', async ()=>{
     document.querySelectorAll('.panel').forEach(p=>p.classList.remove('print-active'));
     $('panel-day').classList.add('print-active');
+
+    // The browser uses the page title as the default PDF file name,
+    // so set it to "<Company> - Day Report - <date>" while printing.
+    const originalTitle = document.title;
+    let biz = '';
+    try{
+      const bizRes = await storageGet('settings:profile', false);
+      if(bizRes && bizRes.value) biz = JSON.parse(bizRes.value).businessName || '';
+    }catch(e){}
+    const dIso = $('dayReportDate').value;
+    const dText = dIso ? niceDate(dIso) : '';
+    const safe = (t)=> String(t).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+    document.title = safe([biz, 'Day Report', dText].filter(Boolean).join(' - '));
+    const restore = ()=>{ document.title = originalTitle; window.removeEventListener('afterprint', restore); };
+    window.addEventListener('afterprint', restore);
     window.print();
+    setTimeout(restore, 60000);
   });
 
   /* ================================================================
@@ -4467,7 +4483,7 @@ if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
 <script>
 // ===== App version & update check =====
 // Change this number every time you publish a new version of the software.
-const APP_VERSION = '1.0.6';
+const APP_VERSION = '1.0.7';
 
 (function(){
   const btn = document.getElementById('versionBtn');
