@@ -1038,7 +1038,7 @@
           <input type="date" id="entryDate">
         </div>
         <div class="field" style="max-width:260px;">
-          <label for="currentCash">Current Cash Balance in Software (₹)</label>
+          <label for="currentCash">Current Total (₹)</label>
           <input type="number" id="currentCash" step="0.01" placeholder="Enter to auto-calculate sale">
         </div>
         <div class="field" style="flex:2; align-self:flex-end;">
@@ -2108,12 +2108,12 @@
     sale.readOnly = true; sale.style.background = '#EEF2F8'; sale.style.cursor = 'not-allowed';
     if(cur === '' || cur === null){
       sale.value = '';
-      hint.textContent = 'Enter Current Cash Balance to calculate';
+      hint.textContent = 'Enter Current Total to calculate';
       return;
     }
     const v = num(cur) - num($('cashFromHome').value);
     sale.value = (Math.round(v * 100) / 100).toFixed(2);
-    hint.textContent = 'Auto: Current Cash − Cash From Home';
+    hint.textContent = 'Auto: Current Total − Cash From Home';
   }
 
   function recalcLive(){
