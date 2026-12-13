@@ -1291,6 +1291,10 @@
             <button class="btn btn-ghost" id="importBankStatementBtn" type="button">Auto-fill</button>
           </div>
           <div class="hint" id="bankStatementImportStatus">Upload a bank statement (PDF/CSV/TXT) to auto-fill the deposit and payee withdrawals.</div>
+          <div id="monthPostBox" style="display:none; margin-top:8px; padding:10px 12px; border:1px solid var(--paper-line); border-radius:10px; background:#F4F7FF;">
+            <div id="monthPostSummary" style="font-size:13px; margin-bottom:8px;"></div>
+            <button class="btn" id="monthPostBtn" type="button">Post all days</button>
+          </div>
         </div>
       </div>
 
@@ -3591,6 +3595,245 @@
     return ocrText;
   }
 
+  // Reads Excel/CSV bank statements by column (Narration / Withdrawal Amt. / Deposit Amt.)
+  // Total of all deposits -> "Total Collection / Deposits"; each withdrawal -> one payee (name = narration).
+  async function parseSpreadsheetStatement(file){
+    if(!window.XLSX) throw new Error('Excel reader not loaded. Check internet connection and reload.');
+    const buf = await file.arrayBuffer();
+    const wb = window.XLSX.read(buf, { type: 'array', cellDates: false });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    const rows = window.XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+
+    let hdr = -1, cNar = -1, cWd = -1, cDep = -1, cDate = -1, cClose = -1;
+    for(let i = 0; i < rows.length; i++){
+      const cells = rows[i].map(c => String(c || '').toLowerCase().trim());
+      const n = cells.findIndex(c => c.startsWith('narration') || c === 'description' || c === 'particulars' || c === 'transaction remarks');
+      const w = cells.findIndex(c => /^(withdrawal|debit)/.test(c));
+      const d = cells.findIndex(c => /^(deposit|credit)/.test(c));
+      if(n >= 0 && w >= 0 && d >= 0){
+        hdr = i; cNar = n; cWd = w; cDep = d;
+        cDate = cells.findIndex(c => c === 'date' || c === 'txn date' || c === 'transaction date');
+        cClose = cells.findIndex(c => c.startsWith('closing'));
+        break;
+      }
+    }
+    if(hdr < 0) return null;
+
+    const toIso = (v) => {
+      if(typeof v === 'number' && v > 30000){ const d = window.XLSX.SSF.parse_date_code(v); return d ? `${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}` : ''; }
+      const m = String(v || '').trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
+      if(!m) return '';
+      const yy = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+      return `${yy}-${String(m[2]).padStart(2,'0')}-${String(m[1]).padStart(2,'0')}`;
+    };
+    const holderRow = rows.slice(0, hdr).map(r => String(r[0] || '')).find(t => /^m\/s\.?\s+/i.test(t.trim()));
+    const holder = holderRow ? holderRow.trim().replace(/^m\/s\.?\s+/i, '').trim().toUpperCase() : '';
+    const dayMap = new Map();
+    let totalDeposit = 0;
+    const payees = [];
+    for(let i = hdr + 1; i < rows.length; i++){
+      const r = rows[i];
+      const first = String(r[0] || '').trim();
+      if(/^\*+$/.test(first) || /statement summary|end of statement/i.test(first)) { if(payees.length || totalDeposit) break; else continue; }
+      const narration = String(r[cNar] || '').replace(/\s+/g, ' ').trim();
+      if(!narration || /^\*+$/.test(narration)) continue;
+      const wd = parseCurrencyAmount(r[cWd]);
+      const dep = parseCurrencyAmount(r[cDep]);
+      if(dep > 0) totalDeposit += dep;
+      const item = wd > 0 ? {
+        name: narration, amount: Number(wd.toFixed(2)),
+        ifsc: (narration.toUpperCase().match(/\b[A-Z]{4}0[A-Z0-9]{6}\b/) || [''])[0],
+        own: !!holder && narration.toUpperCase().includes(holder)
+      } : null;
+      if(item) payees.push(item);
+      const iso = cDate >= 0 ? toIso(r[cDate]) : '';
+      if(iso){
+        if(!dayMap.has(iso)) dayMap.set(iso, { date: iso, deposit: 0, payees: [], firstOpening: null, closing: null });
+        const day = dayMap.get(iso);
+        const close = cClose >= 0 && r[cClose] !== '' ? parseCurrencyAmount(r[cClose]) : null;
+        if(day.firstOpening === null && close !== null) day.firstOpening = Number((close - dep + wd).toFixed(2));
+        if(close !== null) day.closing = close;
+        day.deposit += dep;
+        if(item) day.payees.push(item);
+      }
+    }
+    const days = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+    days.forEach(d => { d.deposit = Number(d.deposit.toFixed(2)); });
+
+    const allText = rows.slice(0, hdr).map(r => r.join(' ')).join(' ');
+    const acct = (allText.match(/Account\s*No\s*:?\s*(\d{6,})/i) || [])[1] || '';
+    return {
+      bankName: normalizeStatementBankName(allText),
+      accountNumber: acct,
+      deposit: Number(totalDeposit.toFixed(2)),
+      payees,
+      days,
+      narration: ''
+    };
+  }
+
+  // ===== Bank-to-bank transfer detection (IFSC in narration -> bank in your list) =====
+  async function loadIfscMap(){
+    try{ const r = await storageGet('banks:ifsc', false); return r && r.value ? JSON.parse(r.value) : {}; }catch(e){ return {}; }
+  }
+
+  // Marks each withdrawal that is a transfer to one of your own banks with item.contraTo = bank name.
+  async function resolveTransfers(parsed, selectedBank){
+    const banks = (await getBankList()).map(b => b.name);
+    const map = await loadIfscMap();
+    let changed = false;
+    if(!map['UCBA0001993']){
+      const uco = banks.find(n => /uco/i.test(n) && /\bcc\b/i.test(n));
+      if(uco){ map['UCBA0001993'] = uco; changed = true; }
+    }
+    const items = parsed.payees;
+    const asked = new Set();
+    for(const it of items){
+      if(!it.own || !it.ifsc || map[it.ifsc] !== undefined || asked.has(it.ifsc)) continue;
+      asked.add(it.ifsc);
+      const list = banks.map((n, i) => (i + 1) + '. ' + n).join('\n');
+      const ans = window.prompt('A payment to your own name was found for IFSC ' + it.ifsc + ' (e.g. ' + fmt(it.amount) + ').\n' +
+        'Which bank of yours is this?\n' + list + '\n\nType the number, or leave blank to keep it as a normal payment.');
+      const idx = parseInt(ans, 10);
+      map[it.ifsc] = (idx >= 1 && idx <= banks.length) ? banks[idx - 1] : '-';
+      changed = true;
+    }
+    if(changed) await storageSet('banks:ifsc', JSON.stringify(map), false);
+    items.forEach(it => {
+      const target = it.ifsc ? map[it.ifsc] : '';
+      it.contraTo = (target && target !== '-' && target !== selectedBank && banks.includes(target)) ? target : '';
+    });
+  }
+
+  // Splits one day's withdrawals into: one contra transfer (largest target bank) + normal payees.
+  function splitContra(items){
+    const totals = {};
+    items.forEach(it => { if(it.contraTo) totals[it.contraTo] = (totals[it.contraTo] || 0) + it.amount; });
+    const target = Object.keys(totals).sort((a, b) => totals[b] - totals[a])[0] || '';
+    const contraItems = target ? items.filter(it => it.contraTo === target) : [];
+    const rest = items.filter(it => !contraItems.includes(it)).map(it => ({ name: it.name, amount: it.amount }));
+    return {
+      contraBank: target,
+      contraAmount: Number((target ? totals[target] : 0).toFixed(2)),
+      narration: contraItems.map(it => it.name).join(' | ').slice(0, 200),
+      payees: rest
+    };
+  }
+
+  // Writes the receiving bank's "incoming transfer" record (same rules as the Save button).
+  async function writeContraMirror(entry){
+    const { date, bankName } = entry;
+    const recvRegularKey = 'bank:' + date + ':' + entry.contraBank;
+    const mirrorKey = recvRegularKey + ':contra:' + bankName;
+    const [recvRegularRes, otherKeysRaw] = await Promise.all([
+      storageGet(recvRegularKey, false), storageList(recvRegularKey + ':contra', false)
+    ]);
+    const otherKeys = (otherKeysRaw || []).filter(k => k !== mirrorKey);
+    let otherIncoming = 0;
+    if(otherKeys.length){
+      const rs = await Promise.all(otherKeys.map(k => storageGet(k, false)));
+      rs.forEach(r => { if(r && r.value){ try{ otherIncoming += num(JSON.parse(r.value).collection); }catch(e){} } });
+    }
+    let recvOpening = 0, mirrorClosing;
+    if(recvRegularRes && recvRegularRes.value){
+      try{
+        const ex = JSON.parse(recvRegularRes.value);
+        recvOpening = num(ex.openingBalance);
+        const pay = (ex.payees || []).reduce((s, p) => s + num(p.amount), 0);
+        mirrorClosing = (recvOpening + num(ex.collection) + num(ex.cashDeposit) + entry.contraAmount + otherIncoming) - (pay + num(ex.contraAmount));
+        ex.closingBalance = mirrorClosing;
+        await storageSet(recvRegularKey, JSON.stringify(ex), false);
+      }catch(e){ recvOpening = 0; mirrorClosing = entry.contraAmount + otherIncoming; }
+    } else {
+      const prev = await findPreviousBankClosing(entry.contraBank, date);
+      recvOpening = prev !== null ? prev.closingBalance : 0;
+      mirrorClosing = recvOpening + entry.contraAmount + otherIncoming;
+    }
+    const mirror = {
+      date, bankName: entry.contraBank, accountNumber: '',
+      openingBalance: recvOpening, collection: entry.contraAmount,
+      payees: [], cashDeposit: 0, denomination: '',
+      contraBank: bankName, contraAmount: 0, isMirror: true,
+      narration: 'Contra transfer from ' + bankName + (entry.narration ? ' — ' + entry.narration : ''),
+      closingBalance: mirrorClosing, savedAt: new Date().toISOString()
+    };
+    return await storageSet(mirrorKey, JSON.stringify(mirror), false);
+  }
+
+  // ===== Month import: post a multi-day statement as one bank entry per day =====
+  let pendingMonthImport = null;
+
+  function showMonthPostBox(parsed, bankName){
+    const box = $('monthPostBox');
+    const totalWd = parsed.payees.reduce((s, p) => s + p.amount, 0);
+    pendingMonthImport = { parsed, bankName };
+    $('monthPostSummary').textContent =
+      `Statement covers ${parsed.days.length} days (${niceDate(parsed.days[0].date)} to ${niceDate(parsed.days[parsed.days.length-1].date)}) for ${bankName}: ` +
+      `deposits ${fmt(parsed.deposit)}, ${parsed.payees.length} withdrawals totalling ${fmt(totalWd)}. ` +
+      `Days that already have a saved entry for this bank will be skipped (never overwritten).`;
+    $('monthPostBtn').textContent = `Post ${parsed.days.length} days to ${bankName}`;
+    $('monthPostBtn').disabled = false;
+    box.style.display = '';
+  }
+
+  $('monthPostBtn').addEventListener('click', async () => {
+    if(!pendingMonthImport) return;
+    const { parsed, bankName } = pendingMonthImport;
+    const btn = $('monthPostBtn');
+    btn.disabled = true;
+    let posted = 0, failed = 0, mirrorFailed = 0, contraCount = 0;
+    const skipped = [];
+    let runningClose = null;
+    for(const day of parsed.days){
+      const key = 'bank:' + day.date + ':' + bankName;
+      const existing = await storageGet(key, false);
+      const split = splitContra(day.payees);
+      const payTotal = split.payees.reduce((s, p) => s + p.amount, 0) + split.contraAmount;
+      let opening = runningClose !== null ? runningClose : (day.firstOpening !== null ? day.firstOpening : null);
+      if(opening === null){
+        const prev = await findPreviousBankClosing(bankName, day.date);
+        opening = prev ? prev.closingBalance : 0;
+      }
+      const closing = Number((opening + day.deposit - payTotal).toFixed(2));
+      runningClose = day.closing !== null ? day.closing : closing;
+      if(existing && existing.value){ skipped.push(niceDate(day.date)); continue; }
+      const entry = {
+        date: day.date, bankName,
+        accountNumber: parsed.accountNumber || '',
+        openingBalance: opening,
+        collection: day.deposit,
+        payees: split.payees,
+        cashDeposit: 0,
+        denomination: '',
+        contraBank: split.contraBank, contraAmount: split.contraAmount,
+        narration: split.contraBank ? split.narration : 'Imported from statement',
+        closingBalance: runningClose,
+        savedAt: new Date().toISOString()
+      };
+      const res = await storageSet(key, JSON.stringify(entry), false);
+      if(res && split.contraBank && split.contraAmount > 0){
+        const m = await writeContraMirror(entry);
+        if(!m) mirrorFailed++;
+        else contraCount++;
+      }
+      if(res) posted++; else failed++;
+      showBankStatementStatus(`Posting... ${posted + failed + skipped.length}/${parsed.days.length}`, false);
+    }
+    pendingMonthImport = null;
+    $('monthPostBox').style.display = 'none';
+    let msg = `Posted ${posted} day(s) to ${bankName}.`;
+    if(skipped.length) msg += ` Skipped ${skipped.length} day(s) already saved: ${skipped.join(', ')}.`;
+    if(contraCount) msg += ` ${contraCount} bank-to-bank transfer(s) recorded as Contra.`;
+    if(mirrorFailed) msg += ` ${mirrorFailed} incoming-transfer record(s) failed to save for the other bank — please re-save those days.`;
+    if(failed) msg += ` ${failed} day(s) failed to save — please retry.`;
+    showBankStatementStatus(msg, failed > 0);
+    try{
+      await loadBankEntryIntoForm($('bankEntryDate').value, $('bankSelect').value);
+      await loadBankDayReport($('bankEntryDate').value);
+      await loadBankMonthReport(($('bankEntryDate').value || '').slice(0,7));
+    }catch(e){ console.warn(e); }
+  });
+
   async function autoFillFromBankStatementFile(){
     const file = $('bankStatementFile').files && $('bankStatementFile').files[0];
     if(!file){
@@ -3600,6 +3843,7 @@
 
     try{
       let text = '';
+      let parsedSheet = null;
       const lowerName = file.name.toLowerCase();
       if(lowerName.endsWith('.pdf')){
         try{
@@ -3611,11 +3855,15 @@
           console.warn('PDF text extraction failed, trying OCR:', pdfErr);
           text = await ocrPdfTextFromFile(file);
         }
+      } else if(/\.(xls|xlsx|csv)$/.test(lowerName)){
+        parsedSheet = await parseSpreadsheetStatement(file);
       } else {
         text = await file.text();
       }
 
-      const parsed = parseBankStatementText(text, file.name);
+      $('monthPostBox').style.display = 'none';
+      pendingMonthImport = null;
+      const parsed = parsedSheet || parseBankStatementText(text, file.name);
       if(!parsed || (!parsed.deposit && parsed.payees.length === 0)){
         showBankStatementStatus('This statement could not be read automatically. Try a CSV/TXT export or enter details manually.', true);
         return;
@@ -3626,10 +3874,37 @@
         if(match) $('bankSelect').value = match.value;
       }
 
-      if(parsed.deposit > 0){
-        $('bankCashDeposit').value = parsed.deposit.toFixed(2);
+      if(parsed.days){
+        const selBank = $('bankSelect').value;
+        if(selBank) await resolveTransfers(parsed, selBank);
       }
-      if(parsed.payees.length){
+
+      if(parsed.days && parsed.days.length > 1){
+        const bankName = $('bankSelect').value;
+        if(!bankName){
+          showBankStatementStatus('This statement has ' + parsed.days.length + ' days. Select the Bank Account first, then upload again.', true);
+          return;
+        }
+        showMonthPostBox(parsed, bankName);
+        showBankStatementStatus('Multi-day statement detected. Review the summary below and click the Post button.', false);
+        return;
+      }
+
+      if(parsed.deposit > 0){
+        $('bankTotalCollection').value = parsed.deposit.toFixed(2);
+        $('bankCashDeposit').value = 0; // avoid counting the same deposits twice in closing balance
+      }
+      if(parsed.accountNumber && !$('accountNumber').value){
+        $('accountNumber').value = parsed.accountNumber;
+      }
+      if(parsed.days && $('bankSelect').value){
+        const split = splitContra(parsed.payees);
+        payeesList = split.payees;
+        updatePayeeDisplay();
+        $('contraBank').value = split.contraBank;
+        $('contraAmount').value = split.contraAmount;
+        if(split.contraBank) $('bankNarration').value = split.narration;
+      } else if(parsed.payees.length){
         payeesList = parsed.payees.map(({name, amount}) => ({ name, amount }));
         updatePayeeDisplay();
       }
@@ -3637,7 +3912,7 @@
         $('bankNarration').value = parsed.narration;
       }
       calculateClosingBalance();
-      showBankStatementStatus('Statement imported and mapped to deposit + payment rows.', false);
+      showBankStatementStatus('Imported: total deposits ' + parsed.deposit.toFixed(2) + ' and ' + parsed.payees.length + ' withdrawal payee(s).', false);
     } catch (error) {
       console.error('Bank statement import failed:', error);
       showBankStatementStatus('This file could not be read automatically. Please try a CSV/TXT export or manually enter the details.', true);
@@ -4638,6 +4913,7 @@
     loadBankMonthReport(t.slice(0,7));
   })();
 </script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script>
