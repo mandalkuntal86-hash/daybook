@@ -1289,6 +1289,7 @@
           <div style="display:flex; gap:10px; align-items:center;">
             <input type="file" id="bankStatementFile" accept=".pdf,.csv,.txt,.xml,.json,.xls,.xlsx,.png,.jpg,.jpeg" style="flex:1; min-width:220px; padding:9px 10px; border:1px solid var(--paper-line); border-radius:5px; background:#fff; font-family:'IBM Plex Mono', monospace; color:var(--ink);" />
             <button class="btn btn-ghost" id="importBankStatementBtn" type="button">Auto-fill</button>
+            <button class="btn btn-ghost" id="clearBankStatementBtn" type="button" title="Remove the chosen statement file">Clear file</button>
           </div>
           <div class="hint" id="bankStatementImportStatus">Upload a bank statement (PDF/CSV/TXT) to auto-fill the deposit and payee withdrawals.</div>
           <div id="monthPostBox" style="display:none; margin-top:8px; padding:10px 12px; border:1px solid var(--paper-line); border-radius:10px; background:#F4F7FF;">
@@ -3827,6 +3828,7 @@
     if(mirrorFailed) msg += ` ${mirrorFailed} incoming-transfer record(s) failed to save for the other bank — please re-save those days.`;
     if(failed) msg += ` ${failed} day(s) failed to save — please retry.`;
     showBankStatementStatus(msg, failed > 0);
+    $('bankStatementFile').value = '';
     try{
       await loadBankEntryIntoForm($('bankEntryDate').value, $('bankSelect').value);
       await loadBankDayReport($('bankEntryDate').value);
@@ -3922,6 +3924,17 @@
   async function loadBankStatementFile(){
     await autoFillFromBankStatementFile();
   }
+
+  function clearBankStatementFile(){
+    $('bankStatementFile').value = '';
+    pendingMonthImport = null;
+    $('monthPostBox').style.display = 'none';
+    const el = $('bankStatementImportStatus');
+    el.textContent = 'Upload a bank statement (PDF/CSV/TXT/Excel) to auto-fill the deposit and payee withdrawals.';
+    el.className = 'hint';
+    el.style.color = '';
+  }
+  $('clearBankStatementBtn').addEventListener('click', clearBankStatementFile);
 
   $('importBankStatementBtn').addEventListener('click', loadBankStatementFile);
   $('bankStatementFile').addEventListener('change', loadBankStatementFile);
@@ -4940,7 +4953,7 @@ if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
 <script>
 // ===== App version & update check =====
 // Change this number every time you publish a new version of the software.
-const APP_VERSION = '1.0.10';
+const APP_VERSION = '1.0.11';
 
 (function(){
   const btn = document.getElementById('versionBtn');
